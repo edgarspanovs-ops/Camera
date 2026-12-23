@@ -9,20 +9,25 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '17'
 
-      - uses: subosito/flutter-action@v2
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          cache: true
 
-      - name: Generate Android project and move main.dart
+      - name: Generate Android files and copy main.dart
         run: |
-          flutter create --platforms=android .
+          flutter create --platforms=android --project-name camera_app .
+          mkdir -p lib
           cp main.dart lib/main.dart
 
       - name: Build APK
