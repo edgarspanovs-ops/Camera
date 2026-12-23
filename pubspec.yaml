@@ -1,7 +1,17 @@
-name: cameraunderscore app
-​dependencies:
-​flutter:
-sdk: flutter
-camera: ^0.10.5+8
-path underscore provider: ^2.1.1
-permission underscore handler: ^11.0.0
+name: camera_app
+description: A Flutter camera app.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  camera:
+  path_provider:
+  permission_handler:
+
+flutter:
+  uses-material-design: true
