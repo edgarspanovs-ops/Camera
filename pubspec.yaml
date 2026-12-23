@@ -1,0 +1,7 @@
+name: cameraunderscore app
+​dependencies:
+​flutter:
+sdk: flutter
+camera: ^0.10.5+8
+path underscore provider: ^2.1.1
+permission underscore handler: ^11.0.0
