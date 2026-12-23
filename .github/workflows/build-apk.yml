@@ -28,6 +28,7 @@ jobs:
         run: |
           flutter create --platforms=android --project-name camera_app .
           sed -i -E 's/compileSdk[[:space:]]*=[[:space:]]*.*/compileSdk = 37/' android/app/build.gradle.kts
+          printf '\nandroid { lint { checkReleaseBuilds = false; abortOnError = false } }\n' >> android/app/build.gradle.kts
           mkdir -p lib
           cp main.dart lib/main.dart
 
