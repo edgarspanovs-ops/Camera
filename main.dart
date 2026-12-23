@@ -1,21 +1,21 @@
 import 'package:flutter/material.dart';
-import 'package:camera/camera.dart';
-import 'package:permission_handler/permission_handler.dart';
-Future<void> main() async {
+​import 'package:camera/camera.dart';
+​import 'package:permission_handler/permission_handler.dart';
+​Future<void> main() async {
 WidgetsFlutterBinding.ensureInitialized();
 await Permission.camera.request();
 final cameras = await availableCameras();
 runApp(CameraApp(cameras: cameras));
 }
-class CameraApp extends StatefulWidget {
+​class CameraApp extends StatefulWidget {
 final List<CameraDescription> cameras;
 CameraApp({required this.cameras});
-@override
+​@override
 _CameraAppState createState() => _CameraAppState();
 }
-class _CameraAppState extends State<CameraApp> {
+​class _CameraAppState extends State<CameraApp> {
 late CameraController controller;
-@override
+​@override
 void initState() {
 super.initState();
 controller = CameraController(
@@ -27,12 +27,12 @@ if (!mounted) return;
 setState(() {});
 });
 }
-@override
+​@override
 void dispose() {
 controller.dispose();
 super.dispose();
 }
-@override
+​@override
 Widget build(BuildContext context) {
 if (!controller.value.isInitialized) {
 return Container();
