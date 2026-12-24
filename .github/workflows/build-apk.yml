@@ -29,7 +29,7 @@ jobs:
           flutter create --platforms=android --project-name camera_app .
           sed -i -E 's/compileSdk[[:space:]]*=[[:space:]]*.*/compileSdk = 37/' android/app/build.gradle.kts
           printf '\nandroid { lint { checkReleaseBuilds = false; abortOnError = false } }\n' >> android/app/build.gradle.kts
-          python3 -c 'p="android/app/src/main/AndroidManifest.xml"; s=open(p).read(); perms="<uses-permission android:name=\"android.permission.BLUETOOTH_SCAN\"/>\n<uses-permission android:name=\"android.permission.BLUETOOTH_CONNECT\"/>\n<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\"/>\n"; open(p,"w").write(s.replace("<application", perms+"<application", 1))'
+          python3 -c 'p="android/app/src/main/AndroidManifest.xml"; s=open(p).read(); perms="<uses-permission android:name=\"android.permission.INTERNET\"/>\n<uses-permission android:name=\"android.permission.BLUETOOTH_SCAN\"/>\n<uses-permission android:name=\"android.permission.BLUETOOTH_CONNECT\"/>\n<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\"/>\n"; open(p,"w").write(s.replace("<application", perms+"<application", 1))'
           mkdir -p lib
           cp main.dart lib/main.dart
 
