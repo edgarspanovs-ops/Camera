@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -10,6 +12,8 @@ const String kDoorbellDeviceId = 'EKDB_A795CEAB-B332-0F34-DB74-C502650289B7';
 const String kDoorbellBleName = 'EKDBTR-a027507fd001';
 const String kDoorbellBleMac = 'C6:0B:A5:3B:FA:DB';
 const String kOssHost = 'de-iot-km-2.oss-eu-central-1.aliyuncs.com';
+const String kTcpHost = '47.236.9.175';
+const int kTcpPort = 29007;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,6 +52,7 @@ class _CameraAppState extends State<CameraApp> {
         body: IndexedStack(
           index: _tabIndex,
           children: [
+            const DoorbellTcpScreen(),
             const DoorbellFeedScreen(),
             const DoorbellBleScreen(),
             PhoneCameraScreen(cameras: widget.cameras),
@@ -58,12 +63,16 @@ class _CameraAppState extends State<CameraApp> {
           onDestinationSelected: (i) => setState(() => _tabIndex = i),
           destinations: const [
             NavigationDestination(
+              icon: Icon(Icons.terminal),
+              label: 'TCP Console',
+            ),
+            NavigationDestination(
               icon: Icon(Icons.doorbell),
-              label: 'Doorbell Feed',
+              label: 'OSS Feed',
             ),
             NavigationDestination(
               icon: Icon(Icons.bluetooth),
-              label: 'Doorbell BLE',
+              label: 'BLE',
             ),
             NavigationDestination(
               icon: Icon(Icons.phone_android),
@@ -71,6 +80,479 @@ class _CameraAppState extends State<CameraApp> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _TcpLogEntry {
+  final String text;
+  final Color color;
+  const _TcpLogEntry(this.text, this.color);
+}
+
+class DoorbellTcpScreen extends StatefulWidget {
+  const DoorbellTcpScreen({super.key});
+
+  @override
+  State<DoorbellTcpScreen> createState() => _DoorbellTcpScreenState();
+}
+
+class _DoorbellTcpScreenState extends State<DoorbellTcpScreen> {
+  final _hostCtrl = TextEditingController(text: kTcpHost);
+  final _portCtrl = TextEditingController(text: '$kTcpPort');
+  final _appNameCtrl = TextEditingController(text: 'camtro');
+  final _tokenCtrl = TextEditingController();
+  final _cmdCtrl = TextEditingController();
+
+  Socket? _socket;
+  StreamSubscription<List<int>>? _socketSub;
+  bool _connecting = false;
+  bool _connected = false;
+  bool _appendNewline = true;
+  final List<_TcpLogEntry> _logs = [];
+
+  String _ts() {
+    final now = DateTime.now();
+    return '${now.hour.toString().padLeft(2, '0')}:'
+        '${now.minute.toString().padLeft(2, '0')}:'
+        '${now.second.toString().padLeft(2, '0')}';
+  }
+
+  void _log(String tag, String msg, Color color) {
+    if (!mounted) return;
+    setState(() {
+      _logs.insert(0, _TcpLogEntry('[${_ts()}] [$tag] $msg', color));
+      if (_logs.length > 300) _logs.removeLast();
+    });
+  }
+
+  String _toHex(List<int> bytes) {
+    return bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join(' ')
+        .toUpperCase();
+  }
+
+  Future<void> _connect() async {
+    final host = _hostCtrl.text.trim();
+    final port = int.tryParse(_portCtrl.text.trim());
+    if (host.isEmpty || port == null || port <= 0 || port > 65535) {
+      _log('ERR', 'Invalid host or port.', Colors.redAccent);
+      return;
+    }
+
+    await _disconnect(silent: true);
+    setState(() => _connecting = true);
+    _log('SYS', 'Connecting to $host:$port...', Colors.white70);
+
+    try {
+      final sock = await Socket.connect(
+        host,
+        port,
+        timeout: const Duration(seconds: 10),
+      );
+      if (!mounted) {
+        sock.destroy();
+        return;
+      }
+
+      _socket = sock;
+      setState(() {
+        _connecting = false;
+        _connected = true;
+      });
+      _log('SYS', 'Connected to ${sock.remoteAddress.address}:${sock.remotePort}',
+          Colors.greenAccent);
+
+      _socketSub = sock.listen(
+        (data) {
+          final decoded = utf8.decode(data, allowMalformed: true);
+          final hasBinary = data.any((b) => b < 9 || (b > 13 && b < 32));
+          if (hasBinary) {
+            _log('RX', '$decoded\nHEX: ${_toHex(data)}', Colors.greenAccent);
+          } else {
+            final lines = decoded
+                .split(RegExp(r'\r?\n'))
+                .where((line) => line.isNotEmpty);
+            for (final line in lines) {
+              _log('RX', line, Colors.greenAccent);
+            }
+          }
+        },
+        onError: (Object e) {
+          _log('ERR', 'Socket error: $e', Colors.redAccent);
+          _cleanupSocket();
+        },
+        onDone: () {
+          _log('SYS', 'Server closed connection.', Colors.amberAccent);
+          _cleanupSocket();
+        },
+        cancelOnError: false,
+      );
+    } catch (e) {
+      _log('ERR', 'Connect failed: $e', Colors.redAccent);
+      if (mounted) {
+        setState(() {
+          _connecting = false;
+          _connected = false;
+        });
+      }
+    }
+  }
+
+  void _cleanupSocket() {
+    _socketSub?.cancel();
+    _socketSub = null;
+    _socket?.destroy();
+    _socket = null;
+    if (mounted) {
+      setState(() {
+        _connecting = false;
+        _connected = false;
+      });
+    }
+  }
+
+  Future<void> _disconnect({bool silent = false}) async {
+    if (_socket != null) {
+      _cleanupSocket();
+      if (!silent) {
+        _log('SYS', 'Disconnected.', Colors.white54);
+      }
+    }
+  }
+
+  Future<void> _sendPayload(String raw) async {
+    if (_socket == null || !_connected) {
+      _log('ERR', 'Not connected. Tap Connect first.', Colors.redAccent);
+      return;
+    }
+    if (raw.isEmpty) return;
+
+    final payload = _appendNewline && !raw.endsWith('\n') ? '$raw\n' : raw;
+    try {
+      _socket!.add(utf8.encode(payload));
+      await _socket!.flush();
+      _log('TX', raw, Colors.cyanAccent);
+    } catch (e) {
+      _log('ERR', 'Send failed: $e', Colors.redAccent);
+      _cleanupSocket();
+    }
+  }
+
+  Future<void> _sendLogin() async {
+    final token = _tokenCtrl.text.trim();
+    final appName = _appNameCtrl.text.trim().isEmpty
+        ? 'camtro'
+        : _appNameCtrl.text.trim();
+    if (token.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Paste your token first')),
+      );
+      return;
+    }
+    final jsonCmd = jsonEncode({
+      'cmd': 'login',
+      'lang': 'en',
+      'AppName': appName,
+      'token': token,
+    });
+    await _sendPayload(jsonCmd);
+  }
+
+  void _fillCommand(String cmd) {
+    _cmdCtrl.text = cmd;
+    _cmdCtrl.selection = TextSelection.fromPosition(
+      TextPosition(offset: _cmdCtrl.text.length),
+    );
+  }
+
+  Future<void> _copyLog() async {
+    if (_logs.isEmpty) return;
+    final fullText = _logs.reversed.map((e) => e.text).join('\n');
+    await Clipboard.setData(ClipboardData(text: fullText));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('TCP log copied to clipboard')),
+    );
+  }
+
+  @override
+  void dispose() {
+    _cleanupSocket();
+    _hostCtrl.dispose();
+    _portCtrl.dispose();
+    _appNameCtrl.dispose();
+    _tokenCtrl.dispose();
+    _cmdCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final statusColor = _connected
+        ? Colors.greenAccent
+        : _connecting
+            ? Colors.amberAccent
+            : Colors.grey;
+    final statusText = _connected
+        ? 'CONNECTED'
+        : _connecting
+            ? 'CONNECTING'
+            : 'DISCONNECTED';
+
+    return SafeArea(
+      child: Column(
+        children: [
+          ExpansionTile(
+            initiallyExpanded: true,
+            tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+            leading: Icon(Icons.circle, size: 12, color: statusColor),
+            title: Text(
+              '${_hostCtrl.text}:${_portCtrl.text}',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text(
+              statusText,
+              style: TextStyle(fontSize: 11, color: statusColor),
+            ),
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: TextField(
+                      controller: _hostCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Host',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 1,
+                    child: TextField(
+                      controller: _portCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Port',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 1,
+                    child: TextField(
+                      controller: _appNameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'AppName',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _tokenCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Token (from PCAPdroid)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.icon(
+                    onPressed: _connecting || _connected ? null : _connect,
+                    icon: const Icon(Icons.power, size: 18),
+                    label: const Text('Connect'),
+                  ),
+                  if (_connected)
+                    FilledButton.tonalIcon(
+                      onPressed: _disconnect,
+                      icon: const Icon(Icons.close, size: 18),
+                      label: const Text('Disconnect'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: _connected ? _sendLogin : null,
+                    icon: const Icon(Icons.login, size: 18),
+                    label: const Text('Send Login'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          SizedBox(
+            height: 40,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                ActionChip(
+                  label: const Text('Heartbeat', style: TextStyle(fontSize: 12)),
+                  onPressed: () => _fillCommand('{"cmd":"heartbeat"}'),
+                ),
+                const SizedBox(width: 6),
+                ActionChip(
+                  label: const Text('Ping', style: TextStyle(fontSize: 12)),
+                  onPressed: () => _fillCommand('{"cmd":"ping"}'),
+                ),
+                const SizedBox(width: 6),
+                ActionChip(
+                  label: const Text('Wakeup', style: TextStyle(fontSize: 12)),
+                  onPressed: () => _fillCommand(
+                    '{"cmd":"wakeup","did":"$kDoorbellDeviceId"}',
+                  ),
+                ),
+                const SizedBox(width: 6),
+                ActionChip(
+                  label: const Text('Live Probe', style: TextStyle(fontSize: 12)),
+                  onPressed: () => _fillCommand(
+                    '{"cmd":"live","did":"$kDoorbellDeviceId"}',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+            child: Row(
+              children: [
+                const Text(
+                  'Live TCP Stream',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: _copyLog,
+                  child: const Text('Copy'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => _logs.clear()),
+                  child: const Text('Clear'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Container(
+              width: double.infinity,
+              color: Colors.black,
+              padding: const EdgeInsets.all(8),
+              child: _logs.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Connect, send Login, then ring the doorbell\nto watch incoming JSON events live.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white38, fontSize: 12),
+                      ),
+                    )
+                  : ListView.builder(
+                      reverse: true,
+                      itemCount: _logs.length,
+                      itemBuilder: (_, i) => Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Text(
+                          _logs[i].text,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            color: _logs[i].color,
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _cmdCtrl,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                    decoration: const InputDecoration(
+                      hintText: '{"cmd":"..."}',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onSubmitted: (val) {
+                      final text = val.trim();
+                      if (text.isNotEmpty) {
+                        _sendPayload(text);
+                        _cmdCtrl.clear();
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: () => setState(() => _appendNewline = !_appendNewline),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _appendNewline
+                          ? Colors.blueAccent.withValues(alpha: 0.25)
+                          : Colors.white10,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: _appendNewline
+                            ? Colors.blueAccent
+                            : Colors.white24,
+                      ),
+                    ),
+                    child: const Text(
+                      r'\n',
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton.filled(
+                  onPressed: _connected
+                      ? () {
+                          final text = _cmdCtrl.text.trim();
+                          if (text.isNotEmpty) {
+                            _sendPayload(text);
+                            _cmdCtrl.clear();
+                          }
+                        }
+                      : null,
+                  icon: const Icon(Icons.send, size: 18),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
