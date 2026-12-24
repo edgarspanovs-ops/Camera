@@ -84,83 +84,97 @@ class DoorbellFeedScreen extends StatefulWidget {
 }
 
 class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
-  String _stsToken = '';
-  String _authHeader = '';
-  String _statusMessage = 'Awaiting connection...';
+  String _statusMessage = 'Paste captured OSS path & headers to test fetch.';
   ImageProvider? _latestSnapshot;
   bool _loading = false;
-  List<String> _eventLog = [];
+  final List<String> _eventLog = [];
 
+  final _pathCtrl = TextEditingController(
+    text: '/$kDoorbellDeviceId/20261224/20261224095705.jpg',
+  );
+  final _dateCtrl = TextEditingController();
   final _authCtrl = TextEditingController();
   final _stsCtrl = TextEditingController();
 
-  void _log(String msg) {
+  void _appendLog(String msg) {
     final ts = DateTime.now().toIso8601String().substring(11, 19);
-    setState(() => _eventLog.insert(0, '[$ts] $msg'));
+    _eventLog.insert(0, '[$ts] $msg');
+    if (_eventLog.length > 100) _eventLog.removeLast();
   }
 
-  Future<void> _fetchLatestSnapshot() async {
-    if (_authHeader.isEmpty || _stsToken.isEmpty) {
+  Future<void> _fetchSnapshot() async {
+    final path = _pathCtrl.text.trim();
+    final auth = _authCtrl.text.trim();
+    final sts = _stsCtrl.text.trim();
+    final dateHeader = _dateCtrl.text.trim();
+
+    if (path.isEmpty || auth.isEmpty || sts.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter Authorization and STS token from PCAPdroid')),
+        const SnackBar(
+          content: Text('Enter Path, Authorization, and x-oss-security-token'),
+        ),
       );
       return;
     }
 
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    final url = Uri.parse('https://$kOssHost$normalizedPath');
+
     setState(() {
       _loading = true;
-      _statusMessage = 'Querying doorbell snapshot...';
+      _statusMessage = 'Requesting $normalizedPath...';
+      _appendLog('GET $url');
     });
 
-    final now = DateTime.now();
-    final dateStr = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+    final headers = <String, String>{
+      'Authorization': auth,
+      'x-oss-security-token': sts,
+      'User-Agent': 'aliyun-sdk-android/2.9.5',
+    };
+    if (dateHeader.isNotEmpty) {
+      headers['Date'] = dateHeader;
+    }
 
-    // Try checking timestamps from the last 15 minutes
-    bool success = false;
-    for (int i = 0; i < 15; i++) {
-      final t = now.subtract(Duration(minutes: i));
-      final h = t.hour.toString().padLeft(2, '0');
-      final m = t.minute.toString().padLeft(2, '0');
-      
-      // Doorbell uploads use format: YYYYMMDDHHMMSS
-      final timePattern = '$dateStr$h$m';
-      
-      for (int s = 0; s < 60; s += 5) {
-        final secStr = s.toString().padLeft(2, '0');
-        final urlStr = 'https://$kOssHost/$kDoorbellDeviceId/$dateStr/$timePattern$secStr.jpg';
-        
-        try {
-          final res = await http.get(
-            Uri.parse(urlStr),
-            headers: {
-              'Authorization': _authHeader,
-              'x-oss-security-token': _stsToken,
-              'User-Agent': 'aliyun-sdk-android/2.9.5(Linux/Android 17/)',
-            },
-          ).timeout(const Duration(seconds: 3));
+    try {
+      final res = await http
+          .get(url, headers: headers)
+          .timeout(const Duration(seconds: 8));
 
-          if (res.statusCode == 200) {
-            setState(() {
-              _latestSnapshot = MemoryImage(res.bodyBytes);
-              _statusMessage = 'Loaded image from $timePattern$secStr';
-              _log('Successfully fetched snapshot: $timePattern$secStr.jpg');
-              success = true;
-            });
-            break;
-          }
-        } catch (_) {}
+      if (!mounted) return;
+
+      if (res.statusCode == 200) {
+        setState(() {
+          _latestSnapshot = MemoryImage(res.bodyBytes);
+          _statusMessage = 'Loaded ${res.bodyBytes.length} bytes';
+          _appendLog('200 OK (${res.bodyBytes.length} bytes)');
+        });
+      } else {
+        final preview = res.body.length > 160
+            ? '${res.body.substring(0, 160)}...'
+            : res.body;
+        setState(() {
+          _statusMessage = 'HTTP ${res.statusCode}';
+          _appendLog('HTTP ${res.statusCode}: $preview');
+        });
       }
-      if (success) break;
-    }
-
-    if (!success) {
+    } catch (e) {
+      if (!mounted) return;
       setState(() {
-        _statusMessage = 'No recent snapshot found (or token expired).';
-        _log('Failed to locate active snapshot in recent cache.');
+        _statusMessage = 'Request error';
+        _appendLog('Error: $e');
       });
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
+  }
 
-    setState(() => _loading = false);
+  @override
+  void dispose() {
+    _pathCtrl.dispose();
+    _dateCtrl.dispose();
+    _authCtrl.dispose();
+    _stsCtrl.dispose();
+    super.dispose();
   }
 
   @override
@@ -171,7 +185,7 @@ class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: _loading ? null : _fetchLatestSnapshot,
+            onPressed: _loading ? null : _fetchSnapshot,
           ),
         ],
       ),
@@ -182,29 +196,39 @@ class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
           children: [
             Card(
               color: Colors.blueGrey.shade900,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
+              child: const Padding(
+                padding: EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'DEVICE REGISTERED',
-                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueAccent),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.blueAccent,
+                      ),
                     ),
-                    const SizedBox(height: 4),
+                    SizedBox(height: 4),
                     Text(
                       kDoorbellDeviceId,
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    const Text('Vendor: EKEN / Camtro Cloud (Alibaba OSS DE)', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                    SizedBox(height: 4),
+                    Text(
+                      'Vendor: EKEN / Camtro Cloud (Alibaba OSS DE)',
+                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 12),
             Container(
-              height: 260,
+              height: 240,
               decoration: BoxDecoration(
                 color: Colors.black,
                 borderRadius: BorderRadius.circular(12),
@@ -220,9 +244,16 @@ class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(Icons.photo_camera, size: 48, color: Colors.white30),
+                                Icon(
+                                  Icons.photo_camera,
+                                  size: 48,
+                                  color: Colors.white30,
+                                ),
                                 SizedBox(height: 8),
-                                Text('No feed image loaded yet', style: TextStyle(color: Colors.white54)),
+                                Text(
+                                  'No snapshot loaded yet',
+                                  style: TextStyle(color: Colors.white54),
+                                ),
                               ],
                             ),
                           ),
@@ -230,19 +261,43 @@ class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(_statusMessage, style: const TextStyle(fontSize: 12, color: Colors.white60), textAlign: TextAlign.center),
+              child: Text(
+                _statusMessage,
+                style: const TextStyle(fontSize: 12, color: Colors.white60),
+                textAlign: TextAlign.center,
+              ),
             ),
             const Divider(),
-            const Text('Cloud Authorization (from PCAPdroid):', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
+            const Text(
+              'Captured OSS Request (from PCAPdroid):',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _pathCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Object Path (/EKDB_.../*.jpg)',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _dateCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Date Header (if present in request)',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
             TextField(
               controller: _authCtrl,
               decoration: const InputDecoration(
                 labelText: 'Authorization (OSS STS...)',
                 border: OutlineInputBorder(),
-                dense: true,
+                isDense: true,
               ),
-              onChanged: (v) => setState(() => _authHeader = v.trim()),
             ),
             const SizedBox(height: 8),
             TextField(
@@ -250,21 +305,23 @@ class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
               decoration: const InputDecoration(
                 labelText: 'x-oss-security-token',
                 border: OutlineInputBorder(),
-                dense: true,
+                isDense: true,
               ),
-              onChanged: (v) => setState(() => _stsToken = v.trim()),
             ),
             const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: _loading ? null : _fetchLatestSnapshot,
+              onPressed: _loading ? null : _fetchSnapshot,
               icon: const Icon(Icons.cloud_download),
-              label: const Text('Fetch Doorbell Snapshot'),
+              label: const Text('Fetch Snapshot'),
             ),
             const SizedBox(height: 16),
-            const Text('Event Log:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            const Text(
+              'Event Log:',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 6),
             Container(
-              height: 100,
+              height: 120,
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
                 color: Colors.black,
@@ -274,7 +331,11 @@ class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
                 itemCount: _eventLog.length,
                 itemBuilder: (_, i) => Text(
                   _eventLog[i],
-                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.greenAccent),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: Colors.greenAccent,
+                  ),
                 ),
               ),
             ),
