@@ -4,9 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:http/http.dart' as http;
 
-const String kDoorbellName = 'EKDBTR-a027507fd001';
-const String kDoorbellMac = 'C6:0B:A5:3B:FA:DB';
+const String kDoorbellDeviceId = 'EKDB_A795CEAB-B332-0F34-DB74-C502650289B7';
+const String kDoorbellBleName = 'EKDBTR-a027507fd001';
+const String kDoorbellBleMac = 'C6:0B:A5:3B:FA:DB';
+const String kOssHost = 'de-iot-km-2.oss-eu-central-1.aliyuncs.com';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -40,10 +43,12 @@ class _CameraAppState extends State<CameraApp> {
   Widget build(BuildContext context) {
     return MaterialApp(
       theme: ThemeData.dark(useMaterial3: true),
+      debugShowCheckedModeBanner: false,
       home: Scaffold(
         body: IndexedStack(
           index: _tabIndex,
           children: [
+            const DoorbellFeedScreen(),
             const DoorbellBleScreen(),
             PhoneCameraScreen(cameras: widget.cameras),
           ],
@@ -53,12 +58,225 @@ class _CameraAppState extends State<CameraApp> {
           onDestinationSelected: (i) => setState(() => _tabIndex = i),
           destinations: const [
             NavigationDestination(
-              icon: Icon(Icons.bluetooth_searching),
+              icon: Icon(Icons.doorbell),
+              label: 'Doorbell Feed',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.bluetooth),
               label: 'Doorbell BLE',
             ),
             NavigationDestination(
-              icon: Icon(Icons.camera_alt),
+              icon: Icon(Icons.phone_android),
               label: 'Phone Cam',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class DoorbellFeedScreen extends StatefulWidget {
+  const DoorbellFeedScreen({super.key});
+
+  @override
+  State<DoorbellFeedScreen> createState() => _DoorbellFeedScreenState();
+}
+
+class _DoorbellFeedScreenState extends State<DoorbellFeedScreen> {
+  String _stsToken = '';
+  String _authHeader = '';
+  String _statusMessage = 'Awaiting connection...';
+  ImageProvider? _latestSnapshot;
+  bool _loading = false;
+  List<String> _eventLog = [];
+
+  final _authCtrl = TextEditingController();
+  final _stsCtrl = TextEditingController();
+
+  void _log(String msg) {
+    final ts = DateTime.now().toIso8601String().substring(11, 19);
+    setState(() => _eventLog.insert(0, '[$ts] $msg'));
+  }
+
+  Future<void> _fetchLatestSnapshot() async {
+    if (_authHeader.isEmpty || _stsToken.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter Authorization and STS token from PCAPdroid')),
+      );
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _statusMessage = 'Querying doorbell snapshot...';
+    });
+
+    final now = DateTime.now();
+    final dateStr = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+
+    // Try checking timestamps from the last 15 minutes
+    bool success = false;
+    for (int i = 0; i < 15; i++) {
+      final t = now.subtract(Duration(minutes: i));
+      final h = t.hour.toString().padLeft(2, '0');
+      final m = t.minute.toString().padLeft(2, '0');
+      
+      // Doorbell uploads use format: YYYYMMDDHHMMSS
+      final timePattern = '$dateStr$h$m';
+      
+      for (int s = 0; s < 60; s += 5) {
+        final secStr = s.toString().padLeft(2, '0');
+        final urlStr = 'https://$kOssHost/$kDoorbellDeviceId/$dateStr/$timePattern$secStr.jpg';
+        
+        try {
+          final res = await http.get(
+            Uri.parse(urlStr),
+            headers: {
+              'Authorization': _authHeader,
+              'x-oss-security-token': _stsToken,
+              'User-Agent': 'aliyun-sdk-android/2.9.5(Linux/Android 17/)',
+            },
+          ).timeout(const Duration(seconds: 3));
+
+          if (res.statusCode == 200) {
+            setState(() {
+              _latestSnapshot = MemoryImage(res.bodyBytes);
+              _statusMessage = 'Loaded image from $timePattern$secStr';
+              _log('Successfully fetched snapshot: $timePattern$secStr.jpg');
+              success = true;
+            });
+            break;
+          }
+        } catch (_) {}
+      }
+      if (success) break;
+    }
+
+    if (!success) {
+      setState(() {
+        _statusMessage = 'No recent snapshot found (or token expired).';
+        _log('Failed to locate active snapshot in recent cache.');
+      });
+    }
+
+    setState(() => _loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Doorbell Device Feed'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _loading ? null : _fetchLatestSnapshot,
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Card(
+              color: Colors.blueGrey.shade900,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'DEVICE REGISTERED',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.blueAccent),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      kDoorbellDeviceId,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text('Vendor: EKEN / Camtro Cloud (Alibaba OSS DE)', style: TextStyle(fontSize: 12, color: Colors.white70)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              height: 260,
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _latestSnapshot != null
+                        ? Image(image: _latestSnapshot!, fit: BoxFit.contain)
+                        : const Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.photo_camera, size: 48, color: Colors.white30),
+                                SizedBox(height: 8),
+                                Text('No feed image loaded yet', style: TextStyle(color: Colors.white54)),
+                              ],
+                            ),
+                          ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(_statusMessage, style: const TextStyle(fontSize: 12, color: Colors.white60), textAlign: TextAlign.center),
+            ),
+            const Divider(),
+            const Text('Cloud Authorization (from PCAPdroid):', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _authCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Authorization (OSS STS...)',
+                border: OutlineInputBorder(),
+                dense: true,
+              ),
+              onChanged: (v) => setState(() => _authHeader = v.trim()),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _stsCtrl,
+              decoration: const InputDecoration(
+                labelText: 'x-oss-security-token',
+                border: OutlineInputBorder(),
+                dense: true,
+              ),
+              onChanged: (v) => setState(() => _stsToken = v.trim()),
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _loading ? null : _fetchLatestSnapshot,
+              icon: const Icon(Icons.cloud_download),
+              label: const Text('Fetch Doorbell Snapshot'),
+            ),
+            const SizedBox(height: 16),
+            const Text('Event Log:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Container(
+              height: 100,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.black,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: ListView.builder(
+                itemCount: _eventLog.length,
+                itemBuilder: (_, i) => Text(
+                  _eventLog[i],
+                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.greenAccent),
+                ),
+              ),
             ),
           ],
         ),
@@ -163,14 +381,14 @@ class _DoorbellBleScreenState extends State<DoorbellBleScreen> {
 
   Future<void> _directConnect() async {
     if (!await _ensurePermissions()) return;
-    final device = BluetoothDevice.fromId(kDoorbellMac);
+    final device = BluetoothDevice.fromId(kDoorbellBleMac);
     await _connectToDevice(device);
   }
 
   Future<void> _scanAndConnect() async {
     if (!await _ensurePermissions()) return;
     setState(() => _busy = true);
-    _log('Scanning 10s for $kDoorbellName / $kDoorbellMac...');
+    _log('Scanning 10s for $kDoorbellBleName / $kDoorbellBleMac...');
     bool found = false;
 
     try {
@@ -182,7 +400,7 @@ class _DoorbellBleScreenState extends State<DoorbellBleScreen> {
               ? r.advertisementData.advName
               : r.device.platformName;
 
-          if (id == kDoorbellMac || name.contains('EKDBTR')) {
+          if (id == kDoorbellBleMac || name.contains('EKDBTR')) {
             if (!found) {
               found = true;
               _log('Found "$name" ($id) RSSI=${r.rssi}');
@@ -342,14 +560,14 @@ class _DoorbellBleScreenState extends State<DoorbellBleScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                              kDoorbellName,
+                              kDoorbellBleName,
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 16,
                               ),
                             ),
                             Text(
-                              '$kDoorbellMac • ${_connState.name.toUpperCase()}',
+                              '$kDoorbellBleMac • ${_connState.name.toUpperCase()}',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: Colors.white70,
