@@ -12,6 +12,7 @@ dependencies:
   camera:
   path_provider:
   permission_handler:
+  flutter_blue_plus: ^2.3.17
 
 flutter:
   uses-material-design: true
