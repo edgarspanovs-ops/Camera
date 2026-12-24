@@ -13,6 +13,7 @@ dependencies:
   path_provider:
   permission_handler:
   flutter_blue_plus: ^2.3.17
+  http:
 
 flutter:
   uses-material-design: true
